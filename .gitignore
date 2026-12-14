@@ -1,7 +1,8 @@
 node_modules/
 dist/
 dist-electron/
-release/
+release/*
+!release/Totem-Turnero-USB-Demo-1.0.0-x64-portable.exe
 *.log
 
 # Referencias locales y documento interno de planificación (no necesarios en el repo público)

@@ -2,6 +2,10 @@
 
 Aplicación de escritorio autónoma (**100% offline**, empaquetable en `.exe` portable para Windows x64) construida con **Electron + React + TypeScript + Vite + Tailwind CSS** para validar en sitio la emisión e impresión directa de tickets de turno mediante comandos crudos **ESC/POS por USB**, sin usar `window.print()`, backend ni base de datos.
 
+### Descarga directa (Windows x64 Portable)
+
+- **[Totem-Turnero-USB-Demo-1.0.0-x64-portable.exe](https://github.com/PAMM04/demo-totem-windows/raw/main/release/Totem-Turnero-USB-Demo-1.0.0-x64-portable.exe)** (`~72 MB`, no requiere instalación ni internet).
+
 ---
 
 ## Características principales
