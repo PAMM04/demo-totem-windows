@@ -1,147 +1,89 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu } from 'electron';
 import path from 'path';
-import type { PrinterConfig, PrintResult, PrintTicketPayload } from './types';
-import {
-  buildDiagnosticTicket,
-  buildTurnTicket,
-  type BuiltEscPosJob,
-} from './printer/escpos';
+import type { PrintResult, PrintTicketPayload } from './types';
+import { buildTicket } from './printer/escpos';
 import { discoverWindowsPrinters } from './printer/usbDiscovery';
 import { sendRawToWindowsSpooler } from './printer/rawSpoolerWindows';
 import { sendRawToSerialPort } from './printer/serialPrinter';
 
 let mainWindow: BrowserWindow | null = null;
 
-async function dispatchEscPosJob(
-  job: BuiltEscPosJob,
-  config: PrinterConfig,
-  docName: string,
+async function handlePrintTicket(
+  payload: PrintTicketPayload,
 ): Promise<PrintResult> {
   const start = Date.now();
-  const logs: string[] = [
-    `[ESC/POS] Buffer generado: ${job.buffer.length} bytes (${config.paperWidth}mm / ${job.columns} cols, codif=${config.encoding}, corte=${config.autoCut ? 'ON' : 'OFF'}, feed=${config.feedLines}).`,
-  ];
+  const target = (payload.target ?? '').trim();
+  const job = buildTicket(payload.code, payload.category);
 
-  if (config.mode === 'mock') {
-    const durationMs = Date.now() - start;
-    logs.push(
-      `[Simulador] Ticket renderizado en modo simulador sin hardware físico (${durationMs} ms).`,
-    );
+  if (!target) {
     return {
-      ok: true,
-      mode: 'mock',
-      target: 'Simulador Térmico (Offline)',
+      ok: false,
+      transport: payload.transport,
+      target: '',
       bytesLength: job.buffer.length,
-      durationMs,
-      previewLines: job.previewLines,
-      hexDump: job.hexDump,
-      base64: job.base64,
-      logs,
+      durationMs: Date.now() - start,
+      error: 'No hay ninguna impresora seleccionada.',
     };
   }
 
-  if (config.mode === 'spooler') {
-    const target = config.printerName || '(Sin impresora seleccionada)';
+  if (payload.transport === 'spooler') {
     try {
-      const res = await sendRawToWindowsSpooler(
-        config.printerName,
+      await sendRawToWindowsSpooler(
+        target,
         job.base64,
-        docName,
+        `Turno ${payload.code} - ${payload.category}`,
       );
-      logs.push(res.log);
       return {
         ok: true,
-        mode: 'spooler',
-        target: config.printerName,
-        bytesLength: job.buffer.length,
-        durationMs: Date.now() - start,
-        previewLines: job.previewLines,
-        hexDump: job.hexDump,
-        base64: job.base64,
-        logs,
-      };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      logs.push(`[Spooler RAW] ERROR: ${message}`);
-      return {
-        ok: false,
-        mode: 'spooler',
+        transport: 'spooler',
         target,
         bytesLength: job.buffer.length,
         durationMs: Date.now() - start,
-        previewLines: job.previewLines,
-        hexDump: job.hexDump,
-        base64: job.base64,
-        logs,
-        error: message,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        transport: 'spooler',
+        target,
+        bytesLength: job.buffer.length,
+        durationMs: Date.now() - start,
+        error: err instanceof Error ? err.message : String(err),
       };
     }
   }
 
-  // Fallback: serial COM
-  const target = config.comPort
-    ? `${config.comPort} (${config.baudRate} baud)`
-    : '(Sin puerto COM seleccionado)';
+  // Fallback: puerto serie COM a 9600 bps por defecto
   try {
-    const res = await sendRawToSerialPort(
-      config.comPort,
-      config.baudRate,
-      job.base64,
-    );
-    logs.push(res.log);
+    await sendRawToSerialPort(target, 9600, job.base64);
     return {
       ok: true,
-      mode: 'serial',
+      transport: 'serial',
       target,
       bytesLength: job.buffer.length,
       durationMs: Date.now() - start,
-      previewLines: job.previewLines,
-      hexDump: job.hexDump,
-      base64: job.base64,
-      logs,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    logs.push(`[Serial COM] ERROR: ${message}`);
     return {
       ok: false,
-      mode: 'serial',
+      transport: 'serial',
       target,
       bytesLength: job.buffer.length,
       durationMs: Date.now() - start,
-      previewLines: job.previewLines,
-      hexDump: job.hexDump,
-      base64: job.base64,
-      logs,
-      error: message,
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle('printer:list', async () => {
-    return discoverWindowsPrinters();
-  });
+  ipcMain.handle('printer:list', () => discoverWindowsPrinters());
 
   ipcMain.handle(
     'printer:print-ticket',
-    async (_event, payload: PrintTicketPayload): Promise<PrintResult> => {
-      const job = buildTurnTicket(payload.code, payload.category, payload.config);
-      return dispatchEscPosJob(
-        job,
-        payload.config,
-        `Turno ${payload.code} - ${payload.category}`,
-      );
-    },
+    (_event, payload: PrintTicketPayload): Promise<PrintResult> =>
+      handlePrintTicket(payload),
   );
 
-  ipcMain.handle(
-    'printer:print-test',
-    async (_event, config: PrinterConfig): Promise<PrintResult> => {
-      const job = buildDiagnosticTicket(config);
-      return dispatchEscPosJob(job, config, 'Prueba Diagnostica ESC/POS');
-    },
-  );
+  ipcMain.handle('app:get-fullscreen', () => mainWindow?.isFullScreen() ?? false);
 
   ipcMain.handle('app:toggle-fullscreen', () => {
     if (!mainWindow) return false;
@@ -150,22 +92,23 @@ function registerIpcHandlers(): void {
     return next;
   });
 
-  ipcMain.handle('app:info', () => ({
-    version: app.getVersion(),
-    platform: process.platform,
-    isElectron: true,
-  }));
+  ipcMain.handle('app:close', () => {
+    app.quit();
+  });
 }
 
 function createMainWindow(): void {
+  Menu.setApplicationMenu(null);
+
   mainWindow = new BrowserWindow({
-    width: 1080,
-    height: 820,
-    minWidth: 520,
-    minHeight: 680,
-    backgroundColor: '#F0F4F8',
+    width: 1024,
+    height: 768,
+    minWidth: 360,
+    minHeight: 540,
+    fullscreen: true,
     autoHideMenuBar: true,
-    title: 'Tótem Turnero — Demo Impresión Térmica USB',
+    backgroundColor: '#F5F7FA',
+    title: 'Demo Tótem - Emisión de Tickets',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -174,12 +117,26 @@ function createMainWindow(): void {
     },
   });
 
-  // Atajo F11 para pantalla completa en demostraciones en sitio
+  mainWindow.setMenuBarVisibility(false);
+
+  // Atajos seguros: F11 alterna pantalla completa, Esc sale de pantalla completa
   mainWindow.webContents.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && input.key === 'F11' && mainWindow) {
+    if (input.type !== 'keyDown' || !mainWindow) return;
+    if (input.key === 'F11') {
       event.preventDefault();
       mainWindow.setFullScreen(!mainWindow.isFullScreen());
+    } else if (input.key === 'Escape' && mainWindow.isFullScreen()) {
+      event.preventDefault();
+      mainWindow.setFullScreen(false);
     }
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('app:fullscreen-changed', true);
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('app:fullscreen-changed', false);
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;

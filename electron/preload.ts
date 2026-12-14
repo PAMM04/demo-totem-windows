@@ -1,8 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
-  AppInfo,
   DiscoveryResult,
-  PrinterConfig,
   PrintResult,
   PrintTicketPayload,
 } from './types';
@@ -12,12 +10,20 @@ const printerAPI = {
     ipcRenderer.invoke('printer:list'),
   printTicket: (payload: PrintTicketPayload): Promise<PrintResult> =>
     ipcRenderer.invoke('printer:print-ticket', payload),
-  printTest: (config: PrinterConfig): Promise<PrintResult> =>
-    ipcRenderer.invoke('printer:print-test', config),
+  getFullscreen: (): Promise<boolean> =>
+    ipcRenderer.invoke('app:get-fullscreen'),
   toggleFullscreen: (): Promise<boolean> =>
     ipcRenderer.invoke('app:toggle-fullscreen'),
-  getAppInfo: (): Promise<AppInfo> =>
-    ipcRenderer.invoke('app:info'),
+  onFullscreenChange: (callback: (isFullscreen: boolean) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, value: boolean) => {
+      callback(value);
+    };
+    ipcRenderer.on('app:fullscreen-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('app:fullscreen-changed', listener);
+    };
+  },
+  closeApp: (): Promise<void> => ipcRenderer.invoke('app:close'),
 };
 
 contextBridge.exposeInMainWorld('printerAPI', printerAPI);

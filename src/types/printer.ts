@@ -1,19 +1,4 @@
-export type OutputMode = 'spooler' | 'serial' | 'mock';
-export type PaperWidth = 58 | 80;
-export type BaudRate = 9600 | 19200 | 38400 | 115200;
-export type TextEncodingMode = 'ascii' | 'cp850' | 'cp1252';
-
-export interface PrinterConfig {
-  mode: OutputMode;
-  printerName: string;
-  comPort: string;
-  baudRate: BaudRate;
-  paperWidth: PaperWidth;
-  autoCut: boolean;
-  feedLines: number;
-  headerTitle: string;
-  encoding: TextEncodingMode;
-}
+export type PrinterTransport = 'spooler' | 'serial';
 
 export interface DetectedSpoolerPrinter {
   name: string;
@@ -51,75 +36,38 @@ export interface DiscoveryResult {
 export interface PrintTicketPayload {
   code: string;
   category: string;
-  config: PrinterConfig;
+  transport: PrinterTransport;
+  target: string;
 }
 
 export interface PrintResult {
   ok: boolean;
-  mode: OutputMode;
+  transport: PrinterTransport;
   target: string;
   bytesLength: number;
   durationMs: number;
-  previewLines: string[];
-  hexDump: string;
-  base64: string;
-  logs: string[];
   error?: string;
-}
-
-export interface AppInfo {
-  version: string;
-  platform: string;
-  isElectron: boolean;
 }
 
 export interface PrinterAPI {
   listPrinters: () => Promise<DiscoveryResult>;
   printTicket: (payload: PrintTicketPayload) => Promise<PrintResult>;
-  printTest: (config: PrinterConfig) => Promise<PrintResult>;
+  getFullscreen: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
-  getAppInfo: () => Promise<AppInfo>;
+  onFullscreenChange: (callback: (isFullscreen: boolean) => void) => () => void;
+  closeApp: () => Promise<void>;
 }
 
 export interface CategoryOption {
-  id: 'R' | 'M' | 'C';
   prefix: 'R' | 'M' | 'C';
-  name: string;
-  subtitle: string;
+  label: string;
 }
 
 export const CATEGORIES: CategoryOption[] = [
-  {
-    id: 'R',
-    prefix: 'R',
-    name: 'RETENES',
-    subtitle: 'Mostrador y repuestos de retenes',
-  },
-  {
-    id: 'M',
-    prefix: 'M',
-    name: 'RM SERVICIOS',
-    subtitle: 'Atención técnica y servicios',
-  },
-  {
-    id: 'C',
-    prefix: 'C',
-    name: 'ROME CRUZ',
-    subtitle: 'Despacho y consultas generales',
-  },
+  { prefix: 'R', label: 'Retenes' },
+  { prefix: 'M', label: 'RM servicios' },
+  { prefix: 'C', label: 'Rome Cruz' },
 ];
-
-export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
-  mode: 'mock',
-  printerName: '',
-  comPort: '',
-  baudRate: 9600,
-  paperWidth: 80,
-  autoCut: true,
-  feedLines: 4,
-  headerTitle: 'TURNERO FERRETERIA',
-  encoding: 'ascii',
-};
 
 declare global {
   interface Window {

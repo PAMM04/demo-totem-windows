@@ -1,57 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Maximize2,
-  Minimize2,
-  MonitorPlay,
-  Printer,
-  Settings,
-  Wrench,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CATEGORIES,
-  DEFAULT_PRINTER_CONFIG,
   type CategoryOption,
   type DiscoveryResult,
-  type PrinterConfig,
-  type PrintResult,
+  type PrinterTransport,
 } from './types/printer';
-import { TotemButtons } from './components/TotemButtons';
-import { TicketOverlay, type TicketPrintState } from './components/TicketOverlay';
-import { PrinterConfigModal } from './components/PrinterConfigModal';
 
 const ANTI_REBOTE_MS = 2000;
-const STORAGE_CONFIG_KEY = 'totem_demo_printer_config_v1';
 const STORAGE_COUNTERS_KEY = 'totem_demo_counters_v1';
+const STORAGE_SELECTED_KEY = 'totem_demo_selected_printer_v1';
 
 type CategoryCounters = Record<'R' | 'M' | 'C', number>;
 
-interface EmittedTicketView {
-  code: string;
-  category: string;
-  issuedAt: string;
-  printState: TicketPrintState;
-  targetLabel: string;
-  errorMessage?: string;
-  key: number;
+interface PrinterOption {
+  value: string; // "spooler::<name>" | "serial::<port>"
+  transport: PrinterTransport;
+  target: string;
+  displayName: string;
+  optionLabel: string;
 }
 
-function loadSavedConfig(): PrinterConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
-    if (!raw) return DEFAULT_PRINTER_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<PrinterConfig>;
-    return {
-      ...DEFAULT_PRINTER_CONFIG,
-      ...parsed,
-      headerTitle:
-        typeof parsed.headerTitle === 'string' && parsed.headerTitle.trim()
-          ? parsed.headerTitle
-          : DEFAULT_PRINTER_CONFIG.headerTitle,
-    };
-  } catch {
-    return DEFAULT_PRINTER_CONFIG;
-  }
+interface FeedbackMessage {
+  kind: 'info' | 'success' | 'warning' | 'error';
+  code?: string;
+  category?: string;
+  text: string;
 }
 
 function loadSavedCounters(): CategoryCounters {
@@ -69,60 +42,62 @@ function loadSavedCounters(): CategoryCounters {
   }
 }
 
-function formatNow(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(
-    d.getHours(),
-  )}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function timeStampTag(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `[${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}]`;
+function loadSavedSelection(): string {
+  try {
+    return localStorage.getItem(STORAGE_SELECTED_KEY) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export default function App() {
-  const [config, setConfig] = useState<PrinterConfig>(loadSavedConfig);
-  const [counters, setCounters] = useState<CategoryCounters>(loadSavedCounters);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastTicket, setLastTicket] = useState<EmittedTicketView | null>(null);
-  const [paperVisible, setPaperVisible] = useState(false);
-
-  const [configOpen, setConfigOpen] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null);
-  const [isDiscovering, setIsDiscovering] = useState(false);
-  const [isTesting, setIsTesting] = useState(false);
-  const [lastPrintResult, setLastPrintResult] = useState<PrintResult | null>(null);
-  const [logs, setLogs] = useState<string[]>([
-    `${timeStampTag()} [Sistema] Demo Tótem USB iniciada (100% offline, ESC/POS RAW).`,
-  ]);
-  const [toastError, setToastError] = useState<string | null>(null);
+  const [selectedValue, setSelectedValue] = useState<string>(loadSavedSelection);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(true);
 
-  const unlockTimerRef = useRef<number | null>(null);
+  const [counters, setCounters] = useState<CategoryCounters>(loadSavedCounters);
+  const [isLocked, setIsLocked] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackMessage | null>(null);
+
   const countersRef = useRef<CategoryCounters>(counters);
   countersRef.current = counters;
+  const unlockTimerRef = useRef<number | null>(null);
 
-  const appendLogs = useCallback((entries: string[]) => {
-    const tag = timeStampTag();
-    setLogs((prev) => [
-      ...entries.map((e) => `${tag} ${e}`),
-      ...prev,
-    ].slice(0, 150));
-  }, []);
+  const printerOptions = useMemo<PrinterOption[]>(() => {
+    const items: PrinterOption[] = [];
 
-  // Persistir configuración en localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(config));
-    } catch {
-      // Ignorar si almacenamiento no está disponible
+    for (const p of discovery?.spoolerPrinters ?? []) {
+      const offlineTag = p.workOffline ? ' [Sin conexión]' : '';
+      const thermalStar = p.isLikelyThermal ? '★ ' : '';
+      items.push({
+        value: `spooler::${p.name}`,
+        transport: 'spooler',
+        target: p.name,
+        displayName: p.name,
+        optionLabel: `${thermalStar}${p.name} (USB/Windows)${offlineTag}`,
+      });
     }
-  }, [config]);
 
-  // Persistir contadores en localStorage
+    for (const s of discovery?.serialPorts ?? []) {
+      items.push({
+        value: `serial::${s.port}`,
+        transport: 'serial',
+        target: s.port,
+        displayName: s.port,
+        optionLabel: `${s.description} (COM)`,
+      });
+    }
+
+    return items;
+  }, [discovery]);
+
+  const selectedPrinter = useMemo(
+    () => printerOptions.find((opt) => opt.value === selectedValue) ?? null,
+    [printerOptions, selectedValue],
+  );
+
+  // Persistir contadores y selección
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_COUNTERS_KEY, JSON.stringify(counters));
@@ -131,376 +106,355 @@ export default function App() {
     }
   }, [counters]);
 
-  const handleDiscoverPrinters = useCallback(async () => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SELECTED_KEY, selectedValue);
+    } catch {
+      // Ignorar
+    }
+  }, [selectedValue]);
+
+  const handleDetectPrinters = useCallback(async () => {
     if (!window.printerAPI) {
-      appendLogs([
-        '[USB Discovery] Ejecutando fuera de Electron: detección de hardware deshabilitada.',
-      ]);
+      setFeedback({
+        kind: 'error',
+        text: 'Puente de impresión Electron no disponible.',
+      });
       return;
     }
-    setIsDiscovering(true);
+
+    setIsDetecting(true);
     try {
       const res = await window.printerAPI.listPrinters();
       setDiscovery(res);
-      appendLogs(res.logs);
 
-      // Auto-seleccionar si el usuario aún no eligió impresora o COM
-      setConfig((prev) => {
-        let next = prev;
-        if (!prev.printerName && res.spoolerPrinters.length > 0) {
-          const preferred =
-            res.spoolerPrinters.find((p) => p.isLikelyThermal && !p.workOffline) ??
-            res.spoolerPrinters.find((p) => !p.workOffline) ??
-            res.spoolerPrinters[0];
-          next = { ...next, printerName: preferred.name };
-        }
-        if (!prev.comPort && res.serialPorts.length > 0) {
-          next = { ...next, comPort: res.serialPorts[0].port };
-        }
-        return next;
+      setSelectedValue((current) => {
+        const allValues = new Set<string>([
+          ...res.spoolerPrinters.map((p) => `spooler::${p.name}`),
+          ...res.serialPorts.map((s) => `serial::${s.port}`),
+        ]);
+        if (current && allValues.has(current)) return current;
+
+        // Autoseleccionar solo si detecta una impresora térmica/USB activa
+        const thermal = res.spoolerPrinters.find(
+          (p) => p.isLikelyThermal && !p.workOffline,
+        );
+        return thermal ? `spooler::${thermal.name}` : '';
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      appendLogs([`[USB Discovery] ERROR: ${msg}`]);
+      setFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? `Error al detectar impresoras: ${err.message}`
+            : 'Error al detectar impresoras.',
+      });
     } finally {
-      setIsDiscovering(false);
+      setIsDetecting(false);
     }
-  }, [appendLogs]);
+  }, []);
 
-  // Detección inicial discreta al arrancar
+  // Detección inicial y sincronización de estado fullscreen
   useEffect(() => {
-    void handleDiscoverPrinters();
+    void handleDetectPrinters();
+
+    let unsubscribe: (() => void) | undefined;
+    if (window.printerAPI) {
+      void window.printerAPI.getFullscreen().then(setIsFullscreen);
+      unsubscribe = window.printerAPI.onFullscreenChange(setIsFullscreen);
+    }
+
     return () => {
+      unsubscribe?.();
       if (unlockTimerRef.current !== null) {
         window.clearTimeout(unlockTimerRef.current);
       }
     };
-  }, [handleDiscoverPrinters]);
-
-  const handleToggleFullscreen = async () => {
-    if (window.printerAPI) {
-      const state = await window.printerAPI.toggleFullscreen();
-      setIsFullscreen(state);
-    }
-  };
+  }, [handleDetectPrinters]);
 
   const handleResetCounters = () => {
     const zeroed: CategoryCounters = { R: 0, M: 0, C: 0 };
-    setCounters(zeroed);
     countersRef.current = zeroed;
-    setPaperVisible(false);
-    appendLogs(['[Contadores] Correlativos locales reiniciados a R-000, M-000, C-000.']);
+    setCounters(zeroed);
+    setFeedback({
+      kind: 'info',
+      text: 'Contadores reiniciados a 000 (R, M, C).',
+    });
   };
 
-  const handlePrintTest = async () => {
-    if (!window.printerAPI) {
-      appendLogs(['[Prueba] ERROR: API de Electron no disponible en navegador externo.']);
-      return;
+  const handleToggleFullscreen = async () => {
+    if (window.printerAPI) {
+      const next = await window.printerAPI.toggleFullscreen();
+      setIsFullscreen(next);
     }
-    setIsTesting(true);
-    try {
-      const result = await window.printerAPI.printTest(config);
-      setLastPrintResult(result);
-      appendLogs(result.logs);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      appendLogs([`[Prueba] ERROR inesperado: ${msg}`]);
-    } finally {
-      setIsTesting(false);
+  };
+
+  const handleCloseApp = async () => {
+    if (window.printerAPI) {
+      await window.printerAPI.closeApp();
     }
   };
 
   const handleSelectCategory = async (cat: CategoryOption) => {
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    setToastError(null);
+    if (isLocked) return;
+
+    if (!selectedPrinter) {
+      setFeedback({
+        kind: 'warning',
+        text: 'Seleccione una impresora en la barra superior antes de emitir un ticket.',
+      });
+      return;
+    }
+
+    if (!window.printerAPI) {
+      setFeedback({
+        kind: 'error',
+        text: 'No se pudo acceder al módulo de impresión de Electron.',
+      });
+      return;
+    }
+
+    setIsLocked(true);
 
     const nextNum = (countersRef.current[cat.prefix] ?? 0) + 1;
-    const updatedCounters: CategoryCounters = {
+    const updated: CategoryCounters = {
       ...countersRef.current,
       [cat.prefix]: nextNum,
     };
-    countersRef.current = updatedCounters;
-    setCounters(updatedCounters);
+    countersRef.current = updated;
+    setCounters(updated);
 
     const code = `${cat.prefix}-${String(nextNum).padStart(3, '0')}`;
-    const issuedAt = formatNow();
-    const key = Date.now();
-    const initialTarget =
-      config.mode === 'mock'
-        ? 'Simulador Térmico (Offline)'
-        : config.mode === 'spooler'
-          ? config.printerName || 'Sin impresora seleccionada'
-          : config.comPort
-            ? `${config.comPort} (${config.baudRate} baud)`
-            : 'Sin puerto COM seleccionado';
+    const unlockAt = Date.now() + ANTI_REBOTE_MS;
 
-    setLastTicket({
+    setFeedback({
+      kind: 'info',
       code,
-      category: cat.name,
-      issuedAt,
-      printState: 'printing',
-      targetLabel: initialTarget,
-      key,
+      category: cat.label,
+      text: `Enviando ticket a ${selectedPrinter.displayName}...`,
     });
-    setPaperVisible(true);
-
-    // Iniciar bloqueo anti-rebote de 2 segundos sin bloquear nunca el hilo UI
-    const minUnlockAt = Date.now() + ANTI_REBOTE_MS;
 
     try {
-      if (!window.printerAPI) {
-        throw new Error('Puente IPC de Electron no disponible.');
-      }
-
       const result = await window.printerAPI.printTicket({
         code,
-        category: cat.name,
-        config,
+        category: cat.label,
+        transport: selectedPrinter.transport,
+        target: selectedPrinter.target,
       });
 
-      setLastPrintResult(result);
-      appendLogs([
-        `[Tótem] Turno emitido ${code} (${cat.name}).`,
-        ...result.logs,
-      ]);
-
       if (result.ok) {
-        setLastTicket((prev) =>
-          prev && prev.key === key
-            ? {
-                ...prev,
-                printState: result.mode === 'mock' ? 'simulated' : 'printed',
-                targetLabel: result.target,
-              }
-            : prev,
-        );
+        setFeedback({
+          kind: 'success',
+          code,
+          category: cat.label,
+          text: 'Ticket impreso correctamente',
+        });
       } else {
-        const errMsg = result.error || 'Error desconocido de impresora.';
-        setToastError(`Turno ${code} emitido, pero falló la impresión: ${errMsg}`);
-        setLastTicket((prev) =>
-          prev && prev.key === key
-            ? {
-                ...prev,
-                printState: 'error',
-                targetLabel: result.target,
-                errorMessage: errMsg,
-              }
-            : prev,
-        );
+        setFeedback({
+          kind: 'error',
+          code,
+          category: cat.label,
+          text: result.error || 'Error desconocido al imprimir el ticket.',
+        });
       }
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setToastError(`Turno ${code} emitido, pero falló la impresión: ${errMsg}`);
-      appendLogs([`[Tótem] ERROR al emitir/imprimir ${code}: ${errMsg}`]);
-      setLastTicket((prev) =>
-        prev && prev.key === key
-          ? {
-              ...prev,
-              printState: 'error',
-              errorMessage: errMsg,
-            }
-          : prev,
-      );
+      setFeedback({
+        kind: 'error',
+        code,
+        category: cat.label,
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
-      const remaining = Math.max(0, minUnlockAt - Date.now());
+      const remaining = Math.max(0, unlockAt - Date.now());
       if (unlockTimerRef.current !== null) {
         window.clearTimeout(unlockTimerRef.current);
       }
       unlockTimerRef.current = window.setTimeout(() => {
-        setIsSubmitting(false);
+        setIsLocked(false);
       }, remaining);
     }
   };
 
-  const modeBadgeLabel =
-    config.mode === 'mock'
-      ? `Simulador · ${config.paperWidth}mm`
-      : config.mode === 'spooler'
-        ? `${config.printerName || 'USB sin asignar'} · ${config.paperWidth}mm`
-        : `${config.comPort || 'COM sin asignar'} · ${config.paperWidth}mm`;
-
   return (
-    <main className="relative h-screen w-screen bg-[#F0F4F8] text-slate-800 antialiased flex flex-col items-center justify-center p-4 sm:p-6 overflow-hidden select-none">
-      {/* Barra discreta superior derecha para diagnóstico USB y pantalla completa */}
-      <div className="fixed top-3 right-3 sm:top-4 sm:right-4 z-30 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setConfigOpen(true)}
-          className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 hover:bg-white border border-slate-200/90 shadow-sm text-xs font-semibold text-slate-700 transition-colors"
-          title="Abrir configuración de impresora USB"
-        >
-          {config.mode === 'mock' ? (
-            <MonitorPlay className="w-3.5 h-3.5 text-indigo-600" />
-          ) : (
-            <Printer className="w-3.5 h-3.5 text-emerald-600" />
-          )}
-          <span className="max-w-[220px] truncate">{modeBadgeLabel}</span>
-        </button>
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F5F7FA] text-slate-900 select-none">
+      {/* 1. Barra superior compacta */}
+      <header className="shrink-0 w-full bg-white border-b border-slate-200 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => void handleDetectPrinters()}
+            disabled={isDetecting}
+            className="px-3 py-1.5 rounded-md border border-blue-600 bg-white text-blue-700 hover:bg-blue-50 disabled:opacity-50 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors"
+          >
+            {isDetecting ? 'Detectando...' : 'Detectar impresoras'}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => void handleToggleFullscreen()}
-          className="h-9 w-9 rounded-full bg-white/90 hover:bg-white border border-slate-200/90 shadow-sm flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors"
-          title="Alternar pantalla completa (F11)"
-          aria-label="Alternar pantalla completa"
-        >
-          {isFullscreen ? (
-            <Minimize2 className="w-4 h-4" />
-          ) : (
-            <Maximize2 className="w-4 h-4" />
-          )}
-        </button>
+          <select
+            aria-label="Seleccionar impresora"
+            value={selectedValue}
+            onChange={(e) => {
+              setSelectedValue(e.target.value);
+              setFeedback(null);
+            }}
+            className="min-w-[200px] max-w-full sm:max-w-[340px] flex-1 sm:flex-initial px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-800 text-xs sm:text-sm focus:outline-none focus:border-blue-600"
+          >
+            <option value="">-- Seleccionar impresora --</option>
+            {printerOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.optionLabel}
+              </option>
+            ))}
+          </select>
 
-        <button
-          type="button"
-          onClick={() => setConfigOpen(true)}
-          className="h-9 w-9 rounded-full bg-white/90 hover:bg-white border border-slate-200/90 shadow-sm flex items-center justify-center text-slate-600 hover:text-blue-600 transition-colors"
-          title="Configuración y diagnóstico de impresora USB"
-          aria-label="Configuración de impresora"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Aviso no bloqueante si ocurrió un error de impresión */}
-      {toastError && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 max-w-lg w-[92vw] bg-amber-50 border border-amber-300 shadow-lg rounded-xl px-4 py-2.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <p className="text-xs font-medium text-amber-950 truncate">
-              {toastError}
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setToastError(null);
-                setConfigOpen(true);
-              }}
-              className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold"
-            >
-              Diagnóstico
-            </button>
-            <button
-              type="button"
-              onClick={() => setToastError(null)}
-              className="text-xs font-bold text-amber-700 hover:text-amber-900 px-1"
-              aria-label="Cerrar aviso"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Unidad Tótem responsiva fiel a referencia_web/TotemPage.tsx e image.png */}
-      <div className="w-full max-w-[420px] sm:max-w-[440px] max-h-[92vh] flex flex-col items-center">
-        {/* Muesca superior del kiosco */}
-        <div className="w-20 h-3.5 rounded-t-lg bg-slate-200 border border-b-0 border-slate-300 flex items-center justify-center shrink-0">
-          <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+          <span
+            className={[
+              'text-xs sm:text-sm font-semibold truncate max-w-[260px]',
+              selectedPrinter ? 'text-emerald-700' : 'text-red-600',
+            ].join(' ')}
+            title={
+              selectedPrinter
+                ? `Conectada: ${selectedPrinter.displayName}`
+                : 'Sin impresora seleccionada'
+            }
+          >
+            {selectedPrinter
+              ? `Conectada: ${selectedPrinter.displayName}`
+              : 'Sin impresora seleccionada'}
+          </span>
         </div>
 
-        {/* Pantalla principal del Tótem */}
-        <div className="w-full rounded-t-3xl bg-white p-3.5 border-2 border-slate-300 shadow-sm">
-          <div className="relative w-full min-h-[470px] sm:min-h-[540px] max-h-[70vh] rounded-2xl overflow-hidden flex flex-col justify-between p-5 sm:p-7 border border-slate-200 bg-[#EFF6FF]">
-            {/* Encabezado */}
-            <div className="flex flex-col items-center text-center pt-2 space-y-3">
-              <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center justify-center text-blue-600">
-                <Wrench className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.2} />
-              </div>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleResetCounters}
+            disabled={isLocked}
+            className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50 text-xs font-medium whitespace-nowrap transition-colors"
+          >
+            Reiniciar contadores
+          </button>
 
-              <div className="space-y-1">
-                <h1 className="text-slate-900 text-base sm:text-xl font-extrabold tracking-wide uppercase leading-snug">
-                  SELECCIONE SU
-                  <br />
-                  MOTIVO DE VISITA
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-500">
-                  Toque una opción para emitir su ticket
-                </p>
-              </div>
-            </div>
+          <button
+            type="button"
+            onClick={() => void handleToggleFullscreen()}
+            className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 text-xs font-medium whitespace-nowrap transition-colors"
+            title="Alternar pantalla completa (F11 / Esc)"
+          >
+            {isFullscreen ? 'Salir pantalla completa' : 'Pantalla completa'}
+          </button>
 
-            {/* 3 Botones grandes táctiles */}
-            <div className="my-auto py-4">
-              <TotemButtons
-                categories={CATEGORIES}
-                disabled={isSubmitting}
-                onSelect={(c) => void handleSelectCategory(c)}
-              />
-            </div>
+          <button
+            type="button"
+            onClick={() => void handleCloseApp()}
+            className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-red-50 hover:text-red-700 hover:border-red-300 text-xs font-medium whitespace-nowrap transition-colors"
+            title="Cerrar aplicación"
+          >
+            Cerrar
+          </button>
+        </div>
+      </header>
 
-            {/* Pie del Tótem */}
-            <div className="text-center pb-1">
-              <span className="text-xs font-medium text-slate-500">
-                Atención al Cliente
-              </span>
-            </div>
-
-            {/* Overlay de confirmación visual (2 segundos anti-rebote) */}
-            {isSubmitting && lastTicket && (
-              <TicketOverlay
-                key={lastTicket.key}
-                code={lastTicket.code}
-                category={lastTicket.category}
-                issuedAt={lastTicket.issuedAt}
-                printState={lastTicket.printState}
-                targetLabel={lastTicket.targetLabel}
-                errorMessage={lastTicket.errorMessage}
-              />
-            )}
-          </div>
+      {/* 2. Área principal — Evento 1 (Emisión de Tickets) */}
+      <main className="flex-1 min-h-0 w-full flex flex-col items-center justify-between px-4 sm:px-8 py-[clamp(1rem,3vh,2.5rem)] gap-[clamp(0.75rem,2.5vh,2rem)]">
+        {/* Título */}
+        <div className="shrink-0 text-center">
+          <h1
+            className="font-bold text-slate-900 tracking-tight leading-tight"
+            style={{ fontSize: 'clamp(1.25rem, 2.8vw, 2.25rem)' }}
+          >
+            Demo Tótem - Emisión de Tickets
+          </h1>
+          <p
+            className="text-slate-500 mt-1"
+            style={{ fontSize: 'clamp(0.8rem, 1.3vw, 1rem)' }}
+          >
+            Toque una categoría para imprimir un turno ESC/POS
+          </p>
         </div>
 
-        {/* Base inferior con ranura dispensadora animada */}
-        <div className="w-full rounded-b-3xl bg-slate-100 border-x-2 border-b-2 border-slate-300 px-6 py-4 flex items-center justify-between gap-4 shadow-sm shrink-0">
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="w-24 h-10 rounded-lg bg-slate-300 p-1.5 flex flex-col items-center justify-start relative overflow-visible">
-              <div className="w-16 h-1 rounded-full bg-slate-500 mt-1" />
-              {paperVisible && lastTicket && (
-                <div
-                  key={lastTicket.key}
-                  className="mt-1 w-16 rounded-b-sm bg-white border border-slate-300 py-1 text-center shadow-sm anim-ticket-out"
+        {/* 3 Botones de categoría adaptables */}
+        <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+          <div className="totem-grid">
+            {CATEGORIES.map((cat) => {
+              const nextCode = `${cat.prefix}-${String(
+                (counters[cat.prefix] ?? 0) + 1,
+              ).padStart(3, '0')}`;
+
+              return (
+                <button
+                  key={cat.prefix}
+                  type="button"
+                  disabled={isLocked}
+                  onClick={() => void handleSelectCategory(cat)}
+                  className={[
+                    'w-full h-full rounded-xl border-2 px-4 py-3',
+                    'flex flex-col items-center justify-center text-center gap-1.5',
+                    'transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600',
+                    isLocked
+                      ? 'bg-slate-200 border-slate-300 text-slate-500 cursor-not-allowed'
+                      : 'bg-blue-600 border-blue-700 text-white hover:bg-blue-700 active:bg-blue-800 cursor-pointer',
+                  ].join(' ')}
                 >
-                  <div className="text-xs font-black text-slate-800 leading-none tabular-nums">
-                    {lastTicket.code}
-                  </div>
+                  <span
+                    className="font-bold uppercase tracking-wide leading-tight"
+                    style={{ fontSize: 'clamp(1.15rem, 2.6vw, 2rem)' }}
+                  >
+                    {cat.label}
+                  </span>
+                  <span
+                    className={
+                      isLocked
+                        ? 'font-mono text-slate-500'
+                        : 'font-mono text-blue-100'
+                    }
+                    style={{ fontSize: 'clamp(0.85rem, 1.4vw, 1.1rem)' }}
+                  >
+                    {nextCode}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Cuadro de estado / confirmación real (altura fija compacta para evitar saltos ni scroll) */}
+        <div className="shrink-0 w-full max-w-3xl min-h-[76px] sm:min-h-[84px] flex items-center justify-center">
+          {feedback ? (
+            <div
+              role="status"
+              className={[
+                'w-full rounded-lg border px-4 py-3 text-center',
+                feedback.kind === 'success'
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  : feedback.kind === 'error'
+                    ? 'bg-red-50 border-red-300 text-red-900'
+                    : feedback.kind === 'warning'
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-blue-50 border-blue-200 text-blue-900',
+              ].join(' ')}
+            >
+              {feedback.code && (
+                <div
+                  className="font-extrabold tracking-wide tabular-nums leading-snug"
+                  style={{ fontSize: 'clamp(1.1rem, 2.2vw, 1.6rem)' }}
+                >
+                  {feedback.code}
+                  {feedback.category ? ` · ${feedback.category}` : ''}
                 </div>
               )}
+              <div
+                className="font-medium break-words"
+                style={{ fontSize: 'clamp(0.85rem, 1.3vw, 1rem)' }}
+              >
+                {feedback.text}
+              </div>
             </div>
-            <span className="text-[11px] font-semibold text-slate-500">
-              Comprobante
-            </span>
-          </div>
-
-          <div className="text-right">
-            <div className="text-xs font-bold tracking-wider text-slate-700 uppercase">
-              KIOSCO LOCAL
+          ) : (
+            <div className="text-xs sm:text-sm text-slate-400 text-center">
+              Formato ESC/POS universal (32 columnas · ASCII · corte parcial GS V 66 0) · F11 / Esc para pantalla completa
             </div>
-            <div className="text-[11px] text-slate-500">Emisión inmediata</div>
-          </div>
+          )}
         </div>
-      </div>
-
-      {/* Modal de configuración y diagnóstico USB */}
-      <PrinterConfigModal
-        isOpen={configOpen}
-        onClose={() => setConfigOpen(false)}
-        config={config}
-        onChangeConfig={setConfig}
-        discovery={discovery}
-        isDiscovering={isDiscovering}
-        onDiscover={() => void handleDiscoverPrinters()}
-        isTesting={isTesting}
-        onPrintTest={() => void handlePrintTest()}
-        lastResult={lastPrintResult}
-        logs={logs}
-        onClearLogs={() => setLogs([])}
-        counters={counters}
-        onResetCounters={handleResetCounters}
-      />
-    </main>
+      </main>
+    </div>
   );
 }

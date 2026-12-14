@@ -6,60 +6,31 @@
   html,
   body,
   #root {
-    height: 100%;
+    width: 100vw;
+    height: 100vh;
     margin: 0;
     padding: 0;
+    overflow: hidden;
   }
 }
 
-@keyframes ticketSlideOut {
-  0% {
-    transform: translateY(-100%);
-    opacity: 0;
+/* Grid adaptable: 1 columna proporcional en vertical/estrecho, 3 columnas grandes en horizontal */
+.totem-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.75rem, 2vh, 1.5rem);
+  width: 100%;
+  height: 100%;
+  max-width: 720px;
+}
+
+@media (orientation: landscape) and (min-width: 640px) {
+  .totem-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(1rem, 2.2vw, 2rem);
+    max-width: 1120px;
+    height: clamp(170px, 42vh, 320px);
   }
-  25% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(0%);
-    opacity: 1;
-  }
-}
-
-@keyframes overlayPop {
-  0% {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.anim-ticket-out {
-  animation: ticketSlideOut 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.anim-overlay-pop {
-  animation: overlayPop 0.22s ease-out forwards;
-}
-
-/* Scrollbar sutil 100% local para logs y panel de diagnóstico */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
 }
