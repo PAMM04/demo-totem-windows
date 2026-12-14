@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+
+# Referencias locales y documento interno de planificación (no necesarios en el repo público)
+referencia_apk/
+referencia_web/
+Plan de Ejecución Demo Escritorio USB.md

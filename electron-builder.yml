@@ -1,0 +1,29 @@
+appId: com.turnero.demo.totem.usb
+productName: Totem Turnero USB Demo
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+  - "!referencia_apk/**"
+  - "!referencia_web/**"
+  - "!Plan de Ejecución Demo Escritorio USB.md"
+  - "!src/**"
+  - "!electron/**"
+  - "!*.md"
+  - "!tsconfig*.json"
+  - "!vite.config.ts"
+  - "!tailwind.config.js"
+  - "!postcss.config.js"
+  - "!electron-builder.yml"
+asar: true
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  signAndEditExecutable: false
+portable:
+  artifactName: Totem-Turnero-USB-Demo-${version}-x64-portable.exe
+compression: normal
